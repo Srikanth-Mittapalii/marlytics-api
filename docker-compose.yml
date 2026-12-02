@@ -1,0 +1,71 @@
+# Local full stack: MongoDB replica set + 6 services + gateway. RabbitMQ is optional (profile "rabbit").
+# Secrets: run `npm run keys` first; keys/ is mounted read-only and never baked into images.
+x-env: &env
+  MONGO_URI: mongodb://mongo:27017/?replicaSet=rs0
+  IDENTITY_URL: http://identity:4001
+  CHANNELS_URL: http://channels:4002
+  CONTENT_URL: http://content:4003
+  PUBLISHING_URL: http://publishing:4004
+  ENGAGEMENT_URL: http://engagement:4005
+  ANALYTICS_URL: http://analytics:4006
+  CORS_ORIGINS: http://localhost:4200
+  NODE_ENV: production
+  SWAGGER: "true"
+
+x-service: &service
+  restart: unless-stopped
+  env_file: [keys/dev.env]
+  volumes: ["./keys:/app/keys:ro"]
+  depends_on: { mongo: { condition: service_healthy } }
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+services:
+  mongo:
+    image: mongo:7.0
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports: ["127.0.0.1:27017:27017"]
+    volumes: ["mongo-data:/data/db"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]}).ok }"]
+      interval: 5s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    profiles: ["rabbit"]
+    ports: ["127.0.0.1:15672:15672"]
+
+  identity:
+    <<: *service
+    build: { context: ., args: { SERVICE: identity-service } }
+    environment: { <<: *env, PORT: "4001" }
+  channels:
+    <<: *service
+    build: { context: ., args: { SERVICE: channel-service } }
+    environment: { <<: *env, PORT: "4002" }
+  content:
+    <<: *service
+    build: { context: ., args: { SERVICE: content-service } }
+    environment: { <<: *env, PORT: "4003" }
+  publishing:
+    <<: *service
+    build: { context: ., args: { SERVICE: publishing-service } }
+    environment: { <<: *env, PORT: "4004" }
+  engagement:
+    <<: *service
+    build: { context: ., args: { SERVICE: engagement-service } }
+    environment: { <<: *env, PORT: "4005" }
+  analytics:
+    <<: *service
+    build: { context: ., args: { SERVICE: analytics-service } }
+    environment: { <<: *env, PORT: "4006" }
+  gateway:
+    <<: *service
+    build: { context: ., args: { SERVICE: gateway } }
+    environment: { <<: *env, PORT: "4000" }
+    ports: ["127.0.0.1:4000:4000"]
+
+volumes:
+  mongo-data:

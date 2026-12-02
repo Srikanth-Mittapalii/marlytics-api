@@ -1,0 +1,30 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:7.0
+        ports: ["27017:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'" --health-interval 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm run lint
+      - name: Enable replica set (needed for transactions)
+        run: |
+          docker exec ${{ job.services.mongo.id }} sh -c "mongosh --quiet --eval \"rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]})\"" || true
+          sleep 5
+      - run: npm run keys
+      - run: npm test
+        env: { MONGO_URI: "mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true" }
+      - run: npm run test:e2e
+        env: { MONGO_URI: "mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true" }

@@ -10,7 +10,7 @@ import { ChangeRoleDto, CreateWorkspaceDto, InviteMemberDto, ProfileDto, Registe
 interface User { _id: string; email: string; name: string; passwordHash: string; failedLogins: number; lockedUntil: Date | null; createdAt: Date; lastLoginAt?: Date }
 interface Membership { _id: string; workspaceId: string; userId: string; role: Role; createdAt: Date }
 interface Invitation { _id: string; workspaceId: string; emailHash: string; role: Role; createdAt: Date; invitedBy: string }
-interface RefreshToken { _id: string; userId: string; familyId: string; expiresAt: Date; usedAt: Date | null; revokedAt: Date | null; createdAt: Date }
+interface RefreshToken { _id: string; userId: string; familyId: string; expiresAt: Date; usedAt: Date | null; revokedAt: Date | null; createdAt: Date; replacedBy?: string; revokedReason?: 'superseded' | 'reuse' | 'logout' }
 interface AuditEntry { _id: string; workspaceId: string; at: Date; actorId: string; actorName?: string; action: string; target: string; detail?: string; source: string }
 export interface Workspace extends TenantDoc {
   name: string; customerType: string; industry: string; country: string; timezone: string; currency: string; languages: string[]; goals: string[];
@@ -106,33 +106,49 @@ export class IdentityService implements OnModuleInit {
     return this.issueSession(user);
   }
 
-  /** Refresh-token rotation. Reusing an already-used token revokes the whole family (likely theft). */
+  /**
+   * Refresh-token rotation. Reusing an already-used token revokes the whole family (likely theft),
+   * except within a short grace window: two tabs or a quick double reload can race on the same token.
+   * In that window the unused replacement is revoked and a new one issued, so only one valid token ever exists.
+   */
   async rotate(refreshToken: string) {
+    const GRACE_MS = 15_000;
     const id = sha256(refreshToken);
     const now = new Date();
     const claimed = await this.refresh.findOneAndUpdate({ _id: id, usedAt: null, revokedAt: null, expiresAt: { $gt: now } }, { $set: { usedAt: now } }, { returnDocument: 'after' });
     if (!claimed) {
       const existing = await this.refresh.findOne({ _id: id });
+      if (existing?.usedAt && !existing.revokedAt && existing.expiresAt > now && now.getTime() - existing.usedAt.getTime() < GRACE_MS && existing.replacedBy) {
+        const sibling = await this.refresh.findOneAndUpdate({ _id: existing.replacedBy, usedAt: null, revokedAt: null }, { $set: { revokedAt: now, revokedReason: 'superseded' } });
+        if (sibling) {
+          const user = await this.users.findOne({ _id: existing.userId });
+          if (user) return this.issueSession(user, existing.familyId, existing._id);
+        }
+      }
+      // The losing token of a grace-window race is simply dead; it does not end the session that won the race.
+      if (existing?.revokedReason === 'superseded') throw Unauthorized();
       if (existing && (existing.usedAt || existing.revokedAt)) {
-        await this.refresh.updateMany({ familyId: existing.familyId, revokedAt: null }, { $set: { revokedAt: now } });
+        await this.refresh.updateMany({ familyId: existing.familyId, revokedAt: null }, { $set: { revokedAt: now, revokedReason: 'reuse' } });
         throw new AppError(401, 'refresh_reused', 'This session was ended for your security. Sign in again.');
       }
       throw Unauthorized();
     }
     const user = await this.users.findOne({ _id: claimed.userId });
     if (!user) throw Unauthorized();
-    return this.issueSession(user, claimed.familyId);
+    return this.issueSession(user, claimed.familyId, claimed._id);
   }
 
   async logout(refreshToken: string) {
     const t = await this.refresh.findOne({ _id: sha256(refreshToken) });
-    if (t) await this.refresh.updateMany({ familyId: t.familyId, revokedAt: null }, { $set: { revokedAt: new Date() } });
+    if (t) await this.refresh.updateMany({ familyId: t.familyId, revokedAt: null }, { $set: { revokedAt: new Date(), revokedReason: 'logout' } });
   }
 
-  private async issueSession(user: User, familyId = newId('fam')) {
+  private async issueSession(user: User, familyId = newId('fam'), parentId?: string) {
     const ws = await this.claimsFor(user._id);
     const refreshToken = randomToken(32);
-    await this.refresh.insertOne({ _id: sha256(refreshToken), userId: user._id, familyId, expiresAt: new Date(Date.now() + this.cfg.refreshTtlSec * 1000), usedAt: null, revokedAt: null, createdAt: new Date() });
+    const hash = sha256(refreshToken);
+    await this.refresh.insertOne({ _id: hash, userId: user._id, familyId, expiresAt: new Date(Date.now() + this.cfg.refreshTtlSec * 1000), usedAt: null, revokedAt: null, createdAt: new Date() });
+    if (parentId) await this.refresh.updateOne({ _id: parentId }, { $set: { replacedBy: hash } });
     return { accessToken: this.tokens.signAccess({ id: user._id, name: user.name }, ws), refreshToken, expiresIn: this.cfg.accessTtlSec, user: this.publicUser(user) };
   }
 

@@ -52,6 +52,19 @@ async function main() {
     const outsider = await api('POST', '/auth/register', { body: { name: 'Other Tenant', email: 'other@example.test', password: 'Sup3rSecret!z' } });
     check('Register users', owner.status === 201 && approver.status === 201 && outsider.status === 201);
 
+    // Refresh-token rotation: a quick double use (two tabs racing) is tolerated; real reuse revokes the session family.
+    const r1 = owner.data.refreshToken;
+    const r2 = await api('POST', '/auth/refresh', { body: { refreshToken: r1 } });
+    const r2b = await api('POST', '/auth/refresh', { body: { refreshToken: r1 } });
+    check('Refresh rotates; a racing reuse within the grace window gets a fresh token', r2.status === 200 && r2b.status === 200 && r2b.data.refreshToken !== r2.data.refreshToken);
+    const r2Revoked = await api('POST', '/auth/refresh', { body: { refreshToken: r2.data.refreshToken } });
+    check('The superseded sibling token no longer works', r2Revoked.status === 401);
+    const r3 = await api('POST', '/auth/refresh', { body: { refreshToken: r2b.data.refreshToken } });
+    const r4 = await api('POST', '/auth/refresh', { body: { refreshToken: r3.data.refreshToken } }); // replacement of r2b is now used
+    const theft = await api('POST', '/auth/refresh', { body: { refreshToken: r2b.data.refreshToken } });
+    const afterTheft = await api('POST', '/auth/refresh', { body: { refreshToken: r4.data.refreshToken } });
+    check('Reusing a token whose replacement was already used revokes the whole session', r3.status === 200 && r4.status === 200 && theft.status === 401 && theft.data.code === 'refresh_reused' && afterTheft.status === 401, [r3.status, r4.status, theft.status, theft.data?.code, afterTheft.status].join(','));
+
     const onboarding = { name: 'ABC Hospital', customerType: 'Business', industry: 'healthcare', country: 'India', timezone: 'Asia/Kolkata', currency: 'INR', languages: ['English', 'Telugu'], goals: ['Appointments'], approvalRequired: true };
     const created = await api('POST', '/workspaces', { token: owner.data.accessToken, body: onboarding, idem: 'onboard-abc-0001' });
     const replay = await api('POST', '/workspaces', { token: owner.data.accessToken, body: onboarding, idem: 'onboard-abc-0001' });
@@ -171,8 +184,9 @@ async function main() {
     check('Internal endpoints are blocked at the gateway', internal.status === 404 && internal2.status === 404);
     const noKey = await fetch('http://127.0.0.1:4002/internal/ops/events');
     check('Internal endpoints require the internal key at the service', noKey.status === 401);
-    const audit = await api('GET', '/workspace/audit', { token: T, ws: WS });
-    check('Audit log records actions from several services', audit.status === 200 && ['channel.connected', 'post.approved', 'comment.reply_sent', 'member.added'].every((a) => audit.data.some((x) => x.action === a)));
+    const AUDIT_ACTIONS = ['channel.connected', 'post.approved', 'comment.reply_sent', 'member.added'];
+    const audit = await until(async () => { const r = await api('GET', '/workspace/audit', { token: T, ws: WS }); return AUDIT_ACTIONS.every((a) => r.data.some((x) => x.action === a)) ? r : null; }, 10_000) || { status: 0, data: [] };
+    check('Audit log records actions from several services', audit.status === 200 && ['channel.connected', 'post.approved', 'comment.reply_sent', 'member.added'].every((a) => audit.data.some((x) => x.action === a)), audit.status + ' ' + JSON.stringify(audit.data).slice(0, 200));
     const auditByApprover = await api('GET', '/workspace/audit', { token: A, ws: WS });
     check('Audit log is limited to Owner/Admin', auditByApprover.status === 403);
     const lastOwner = await api('PATCH', `/workspace/members/${owner.data.user.id}`, { token: T, ws: WS, body: { role: 'Admin' } });

@@ -48,7 +48,7 @@ export const LATER_CHANNELS = [
   { name: 'Amazon Prime Video ads', phase: 'Phase 3' }, { name: 'Netflix ads', phase: 'Phase 3' }, { name: 'Connected TV platforms', phase: 'Phase 3' }
 ];
 
-export interface MediaRef { type: 'image' | 'video'; name: string; ratio: string; sizeMB: number; durationSec?: number; url?: string }
+export interface MediaRef { type: 'image' | 'video'; name: string; ratio: string; sizeMB: number; durationSec?: number; url?: string; mediaId?: string }
 export interface PostVariantInput { channel: ChannelKey; caption: string }
 export interface ValidationIssue { channel: ChannelKey | 'post'; level: 'error' | 'warning' | 'info'; code: string; message: string }
 

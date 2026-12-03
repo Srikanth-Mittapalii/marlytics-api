@@ -19,7 +19,7 @@ app.set('trust proxy', 1);
 const ROUTES: [string, keyof typeof cfg.serviceUrls][] = [
   ['/api/auth', 'identity'], ['/api/me', 'identity'], ['/api/workspaces', 'identity'], ['/api/workspace', 'identity'], ['/api/.well-known', 'identity'],
   ['/api/channels', 'channels'],
-  ['/api/posts', 'content'], ['/api/approvals', 'content'], ['/api/calendar', 'content'],
+  ['/api/media', 'content'], ['/api/posts', 'content'], ['/api/approvals', 'content'], ['/api/calendar', 'content'],
   ['/api/publishing', 'publishing'],
   ['/api/engagement', 'engagement'],
   ['/api/analytics', 'analytics']
@@ -51,7 +51,11 @@ const problem = (res: Response, status: number, code: string, detail: string) =>
 app.use((req, res, next) => (/\/internal(\/|$)/i.test(req.path) ? problem(res, 404, 'not_found', 'Not found.') : next()));
 
 // Body size limit enforced before proxying (the services enforce it too).
-app.use((req, res, next) => (Number(req.headers['content-length'] || 0) > 1_048_576 ? problem(res, 413, 'payload_too_large', 'The request body is too large.') : next()));
+// Image uploads (POST /api/media) may be up to 9 MB; everything else stays at 1 MB.
+app.use((req, res, next) => {
+  const max = req.method === 'POST' && req.path === '/api/media' ? 9 * 1_048_576 : 1_048_576;
+  return Number(req.headers['content-length'] || 0) > max ? problem(res, 413, 'payload_too_large', 'The request body is too large.') : next();
+});
 
 const limiter = (windowMs: number, limit: number, code: string) => rateLimit({
   windowMs, limit, standardHeaders: 'draft-7', legacyHeaders: false,

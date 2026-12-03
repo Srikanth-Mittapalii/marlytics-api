@@ -1,9 +1,10 @@
 import 'reflect-metadata';
-import { Body, Controller, Delete, Get, HttpCode, Module, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, HttpCode, Module, Param, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiSecurity, ApiTags } from '@nestjs/swagger';
 import { Role, validateForChannels, ChannelKey } from '../../../libs/contracts/src';
-import { BadRequest, bootstrapService, CommonModule, CurrentRole, loadConfig, RequirePermission, WorkspaceId, WorkspaceScoped } from '../../../libs/common/src';
+import { AuthUser, BadRequest, bootstrapService, CommonModule, CurrentRole, CurrentUser, loadConfig, Public, RequirePermission, WorkspaceId, WorkspaceScoped } from '../../../libs/common/src';
 import { ContentService } from './content.service';
+import { MediaService } from './media.service';
 import { CreatePostDto, DecisionDto, ScheduleDto, UpdatePostDto, VersionDto } from './dto';
 
 const cfg = loadConfig('content');
@@ -62,7 +63,31 @@ class ContentController {
   }
 }
 
-@Module({ imports: [CommonModule.forRoot(cfg, 'content')], controllers: [ContentController], providers: [ContentService] })
+@ApiTags('media')
+@Controller('media')
+class MediaController {
+  constructor(private readonly svc: MediaService) {}
+
+  /** Raw image upload: Content-Type image/jpeg or image/png, optional X-File-Name header. Returns the media reference to put in a post. */
+  @ApiBearerAuth() @ApiSecurity('workspace') @RequirePermission('content.write') @Post() @HttpCode(201)
+  upload(@WorkspaceId() ws: string, @CurrentUser() u: AuthUser, @Req() req: any, @Headers('x-file-name') name?: string) {
+    return this.svc.upload(ws, u.id, req.body, name ? decodeURIComponent(name) : undefined);
+  }
+
+  /** Public, unguessable URL: Instagram downloads the image from here when publishing. */
+  @Public() @Get('files/:id')
+  async file(@Param('id') id: string, @Res() res: any) {
+    const f = await this.svc.file(id);
+    res.setHeader('Content-Type', f.mime);
+    res.setHeader('Content-Length', String(f.size));
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    f.stream.pipe(res);
+  }
+}
+
+@Module({ imports: [CommonModule.forRoot(cfg, 'content')], controllers: [ContentController, MediaController], providers: [ContentService, MediaService] })
 class ContentModule {}
 
 bootstrapService(ContentModule, cfg, 'Content Service').catch((e) => { console.error(e); process.exit(1); });

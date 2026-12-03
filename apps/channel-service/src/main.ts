@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { Body, Controller, Delete, Get, HttpCode, Module, Param, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiExcludeEndpoint, ApiProperty, ApiSecurity, ApiTags } from '@nestjs/swagger';
-import { ArrayMaxSize, IsArray, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 import { ChannelKey, MVP_CHANNELS } from '../../../libs/contracts/src';
 import { AuthUser, bootstrapService, CommonModule, CurrentUser, Internal, loadConfig, RequirePermission, WorkspaceId, WorkspaceScoped } from '../../../libs/common/src';
 import { ChannelService } from './channel.service';
@@ -11,7 +11,13 @@ const WS = /^ws_[a-f0-9]{24}$/;
 
 class CompleteDto {
   @ApiProperty() @IsString() @MinLength(20) @MaxLength(100) state: string;
-  @ApiProperty({ example: 'sim_demo1234' }) @IsString() @MaxLength(200) code: string;
+  @ApiProperty({ example: 'sim_demo1234' }) @IsString() @MaxLength(2000) code: string; // real network codes (Meta) are several hundred characters
+}
+class ConsentDto {
+  @IsString() @MinLength(20) @MaxLength(100) state: string;
+  @IsString() @MinLength(1) @MaxLength(60) username: string;
+  @IsString() @MinLength(1) @MaxLength(100) password: string;
+  @IsBoolean() allow: boolean;
 }
 class InternalPublishDto {
   @IsString() @Matches(WS) workspaceId: string;
@@ -46,6 +52,11 @@ class ChannelController {
   @RequirePermission('channels.manage') @Post('connect/:channel/start')
   start(@WorkspaceId() ws: string, @CurrentUser() u: AuthUser, @Param('channel') channel: string) {
     return this.svc.startConnect(ws, u.id, channel as ChannelKey); // validated against MVP_CHANNELS in the service
+  }
+
+  @RequirePermission('channels.manage') @Post('connect/:channel/simulated-consent') @HttpCode(200)
+  consent(@WorkspaceId() ws: string, @CurrentUser() u: AuthUser, @Param('channel') channel: string, @Body() dto: ConsentDto) {
+    return this.svc.simulateConsent(ws, u.id, channel, dto.state, dto.username, dto.password, dto.allow);
   }
 
   @RequirePermission('channels.manage') @Post('connect/complete')

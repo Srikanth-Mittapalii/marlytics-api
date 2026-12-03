@@ -6,6 +6,8 @@ import {
   OutboxWriter, randomToken, sha256, TenantDoc, TenantRepository
 } from '../../../libs/common/src';
 import { ChannelProvider, ProviderError, PublishInput, SimulatedProvider } from './providers';
+import { instagramConfig, instagramGraphBase, InstagramOAuth, SIM_ACCOUNTS } from './instagram-oauth';
+import { InstagramPublisher } from './instagram-publisher';
 
 export interface ChannelAccount extends TenantDoc {
   channel: ChannelKey; externalAccountId: string; displayName: string; status: 'connected' | 'expired' | 'disconnected';
@@ -13,6 +15,7 @@ export interface ChannelAccount extends TenantDoc {
 }
 interface OAuthState { _id: string; workspaceId: string; userId: string; channel: ChannelKey; expiresAt: Date }
 interface WorkspaceRm { _id: string; industry: string }
+interface SimConsent { _id: string; stateHash: string; username: string; displayName: string; expiresAt: Date }
 
 @Injectable()
 export class ChannelService implements OnModuleInit {
@@ -20,11 +23,16 @@ export class ChannelService implements OnModuleInit {
   private states: Collection<OAuthState>;
   private workspaces: Collection<WorkspaceRm>;
   private provider: ChannelProvider;
+  private consents: Collection<SimConsent>;
+  private instagram = new InstagramOAuth(instagramConfig());
+  private igPublisher: InstagramPublisher;
 
   constructor(@Inject(MONGO) private readonly mongo: MongoService, @Inject(CONFIG) private readonly cfg: AppConfig, private readonly outbox: OutboxWriter, consumer: EventConsumer) {
     this.accounts = new TenantRepository<ChannelAccount>(mongo, 'channel_accounts', 'Channel account');
     this.states = mongo.collection('oauth_states');
     this.workspaces = mongo.collection('workspace_rm');
+    this.consents = mongo.collection('sim_consents');
+    this.igPublisher = new InstagramPublisher(mongo, instagramGraphBase(instagramConfig()));
     this.provider = new SimulatedProvider(mongo);
     consumer.on<WorkspaceCreatedPayload>('workspace.created', async (p, _e, session) => {
       await this.workspaces.updateOne({ _id: p.workspaceId }, { $set: { industry: p.industry } }, { upsert: true, session });
@@ -34,6 +42,7 @@ export class ChannelService implements OnModuleInit {
   async onModuleInit() {
     await this.accounts.ensureIndexes([{ key: { workspaceId: 1, channel: 1, status: 1 } }]);
     await this.states.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    await this.consents.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   }
 
   capabilities() {
@@ -50,15 +59,45 @@ export class ChannelService implements OnModuleInit {
     if (!MVP_CHANNELS.includes(channel)) throw BadRequest('channel_not_available', 'This channel is not available in the MVP.');
     const state = randomToken(24);
     await this.states.insertOne({ _id: sha256(state), workspaceId: wsId, userId, channel, expiresAt: new Date(Date.now() + 10 * 60_000) });
-    // In production this is the network's consent URL; the simulated provider accepts codes that start with "sim_".
-    return { channel, state, authorizeUrl: `https://example.invalid/oauth/${channel}/authorize?state=${encodeURIComponent(state)}`, simulated: true };
+    // Interactive for every channel: the browser goes to the network's sign-in and permission screen, then back to /oauth/callback.
+    if (channel === 'instagram' && this.instagram.enabled) return { channel, state, authorizeUrl: this.instagram.authorizeUrl(state), simulated: false, interactive: true };
+    return { channel, state, authorizeUrl: `${this.uiOrigin()}/oauth/consent/${channel}?state=${encodeURIComponent(state)}`, simulated: true, interactive: true };
+  }
+
+  private uiOrigin() { return (process.env.UI_ORIGIN || 'http://localhost:4900').replace(/\/$/, ''); }
+
+  /**
+   * Simulated Instagram sign-in + permission screen (only when no Meta app is configured).
+   * Validates demo credentials, then issues a single-use code bound to the OAuth state, as the real redirect would.
+   */
+  async simulateConsent(wsId: string, userId: string, channel: string, state: string, username: string, password: string, allow: boolean) {
+    if (channel === 'instagram' && this.instagram.enabled) throw BadRequest('simulation_disabled', 'A real Instagram app is configured; the simulated consent screen is disabled.');
+    const st = await this.states.findOne({ _id: sha256(state) });
+    if (!st || st.workspaceId !== wsId || st.userId !== userId || st.channel !== channel || st.expiresAt < new Date()) throw new AppError(400, 'invalid_state', 'This connection attempt expired. Start again.');
+    const acct = (SIM_ACCOUNTS[st.channel] || []).find((a) => a.username === username.trim().toLowerCase());
+    if (!acct || acct.password !== password) throw new AppError(401, 'invalid_login', `Incorrect username or password for this demo ${CHANNELS[st.channel].name.split(' ')[0]} account.`);
+    if (!allow) return { denied: true };
+    const code = `sim_${randomToken(16).replace(/[^A-Za-z0-9]/g, 'x')}`;
+    await this.consents.insertOne({ _id: sha256(code), stateHash: sha256(state), username: acct.username, displayName: acct.displayName, expiresAt: new Date(Date.now() + 5 * 60_000) });
+    return { code, username: acct.username, displayName: acct.displayName };
+  }
+
+  private async exchange(st: OAuthState, state: string, code: string) {
+    if (st.channel === 'instagram' && this.instagram.enabled) return this.instagram.exchangeCode(code);
+    if (code.startsWith('sim_')) {
+      const c = await this.consents.findOneAndDelete({ _id: sha256(code), stateHash: sha256(state) });
+      if (c && c.expiresAt > new Date()) {
+        return { accessToken: `simtok_${newId('t')}`, expiresAt: new Date(Date.now() + 60 * 24 * 3600 * 1000), externalAccountId: `${st.channel}_${c.username}`, displayName: c.displayName };
+      }
+    }
+    return this.provider.exchangeCode(st.channel, code);
   }
 
   /** Step 2: exchange the code, encrypt the token at rest (bound to the account id) and emit channel.connected. */
   async completeConnect(wsId: string, userId: string, state: string, code: string) {
     const st = await this.states.findOneAndDelete({ _id: sha256(state) });
     if (!st || st.workspaceId !== wsId || st.userId !== userId || st.expiresAt < new Date()) throw new AppError(400, 'invalid_state', 'This connection attempt expired. Start again.');
-    const grant = await this.provider.exchangeCode(st.channel, code);
+    const grant = await this.exchange(st, state, code);
     return this.mongo.withTransaction(async (session) => {
       const existing = await this.accounts.findOne(wsId, { channel: st.channel, externalAccountId: grant.externalAccountId, status: { $ne: 'disconnected' } }, session);
       if (existing) throw Conflict('already_connected', 'This account is already connected.');
@@ -104,6 +143,11 @@ export class ChannelService implements OnModuleInit {
 
   async publish(wsId: string, accountId: string, input: PublishInput) {
     const acc = await this.usable(wsId, accountId);
+    // A real Instagram connection (not a simulated token) publishes through the Instagram API; everything else uses the simulator.
+    const token = decrypt(acc.tokenCipher, this.cfg.encryptionKey, acc._id);
+    if (acc.channel === 'instagram' && !token.startsWith('simtok_')) {
+      return this.guarded(acc.channel, 'publish', () => this.igPublisher.publish(acc.externalAccountId, token, input));
+    }
     return this.guarded(acc.channel, 'publish', () => this.provider.publish(acc.channel, accountId, input));
   }
 

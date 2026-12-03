@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUrl, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUrl, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import { MVP_CHANNELS } from '../../../libs/contracts/src';
 
 export class MediaDto {
@@ -10,6 +10,7 @@ export class MediaDto {
   @ApiProperty() @IsNumber() @Min(0) @Max(4096) sizeMB: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() @Min(0) @Max(43200) durationSec?: number;
   @ApiPropertyOptional() @IsOptional() @IsUrl({ protocols: ['https'], require_protocol: true }) url?: string;
+  @ApiPropertyOptional({ description: 'Id returned by POST /media' }) @IsOptional() @Matches(/^med_[A-Za-z0-9_-]{20,40}$/) mediaId?: string;
 }
 
 export class VariantDto {

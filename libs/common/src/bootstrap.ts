@@ -15,6 +15,7 @@ export async function bootstrapService(rootModule: unknown, cfg: AppConfig, titl
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.useBodyParser('json', { limit: '1mb' });
+  app.useBodyParser('raw', { type: ['image/jpeg', 'image/png'], limit: '9mb' }); // image uploads (content-service POST /media)
   app.use(helmet());
   app.use(correlationMiddleware);
   app.use(pinoHttp({

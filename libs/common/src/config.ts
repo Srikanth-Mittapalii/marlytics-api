@@ -30,13 +30,19 @@ export const SERVICE_PORTS = { gateway: 4000, identity: 4001, channels: 4002, co
 
 const root = process.cwd();
 
-/** Development convenience: load keys/dev.env (written by `npm run keys`) unless running in production. */
+/**
+ * Development convenience, unless running in production: load keys/dev.env (written by `npm run keys`) and the optional
+ * keys/meta.env (INSTAGRAM_APP_SECRET etc.). The keys folder is gitignored, so secrets never reach the repository.
+ */
 function loadDevEnv(): void {
-  const file = join(root, 'keys', 'dev.env');
-  if (process.env.NODE_ENV === 'production' || !existsSync(file)) return;
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2];
+  if (process.env.NODE_ENV === 'production') return;
+  for (const name of ['dev.env', 'meta.env']) {
+    const file = join(root, 'keys', name);
+    if (!existsSync(file)) continue;
+    for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
+      if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2];
+    }
   }
 }
 

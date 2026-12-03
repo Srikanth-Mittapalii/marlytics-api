@@ -77,7 +77,8 @@ class PublishingService implements OnModuleInit, OnApplicationBootstrap, OnAppli
         { idempotencyKey: job._id.replace(/[^A-Za-z0-9_-]/g, '-'), timeoutMs: 20_000, retries: 0 });
       await this.finish(job, 'published', { platformPostId: res.platformPostId, url: res.url });
     } catch (e: any) {
-      const transient = e instanceof UpstreamError ? e.status >= 500 || e.body?.transient === true : !(e instanceof AppError && e.status < 500);
+      // "request_in_progress" means an earlier attempt of this same job is still running at the network; retry later, never fail it.
+      const transient = e instanceof UpstreamError ? e.status >= 500 || e.body?.transient === true || e.body?.code === 'request_in_progress' : !(e instanceof AppError && e.status < 500);
       const message = String(e?.message || e).slice(0, 300);
       if (transient && job.attempts < MAX_ATTEMPTS) {
         logger().warn({ job: job._id, attempts: job.attempts, err: message }, 'publish failed; will retry');

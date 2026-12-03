@@ -2,7 +2,6 @@ import { Collection } from 'mongodb';
 import { MongoService } from '../../../libs/common/src';
 import { ProviderError, PublishInput } from './providers';
 
-const GRAPH = process.env.INSTAGRAM_GRAPH_BASE || 'https://graph.instagram.com/v21.0'; // override only in tests
 
 interface PublishLog { _id: string; creationId?: string; mediaId?: string; permalink?: string; createdAt: Date; updatedAt: Date }
 
@@ -17,7 +16,12 @@ export function publicBaseUrl() { return (process.env.PUBLIC_BASE_URL || process
  */
 export class InstagramPublisher {
   private log: Collection<PublishLog>;
-  constructor(mongo: MongoService) { this.log = mongo.collection('ig_publish_log'); }
+  private graphBase: string;
+  /** graphBase: graph.facebook.com for unified-login tokens, graph.instagram.com for Instagram-login tokens (see instagramGraphBase). */
+  constructor(mongo: MongoService, graphBase?: string) {
+    this.log = mongo.collection('ig_publish_log');
+    this.graphBase = graphBase || process.env.INSTAGRAM_GRAPH_BASE || 'https://graph.instagram.com/v21.0';
+  }
 
   async publish(igUserId: string, token: string, input: PublishInput): Promise<{ platformPostId: string; url: string; duplicate: boolean }> {
     const done = await this.log.findOne({ _id: input.externalRef });
@@ -58,7 +62,7 @@ export class InstagramPublisher {
   private async graph(method: 'GET' | 'POST', path: string, token: string, form?: Record<string, string>): Promise<any> {
     let res: Response;
     try {
-      res = await fetch(GRAPH + path, {
+      res = await fetch(this.graphBase + path, {
         method, headers: { authorization: `Bearer ${token}`, ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
         body: form ? new URLSearchParams(form) : undefined, signal: AbortSignal.timeout(15_000)
       });

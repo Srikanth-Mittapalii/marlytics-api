@@ -82,6 +82,9 @@ export class InternalHttp {
     };
     // The breaker is shared per target, so the request to run is passed on each fire() (never captured at creation).
     const cb = breaker(`http:${target}`, (run: () => Promise<unknown>) => run(), {
+      // The breaker's own timeout must not be shorter than a caller's timeoutMs (publishing to a network can take ~20 s);
+      // each fetch is still bounded by its own AbortSignal.timeout above.
+      timeout: 60_000,
       // 4xx answers mean the dependency is healthy; they must not trip the breaker.
       errorFilter: (e: any) => e instanceof UpstreamError && e.status < 500
     });

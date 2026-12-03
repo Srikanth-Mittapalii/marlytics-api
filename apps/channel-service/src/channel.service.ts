@@ -6,7 +6,7 @@ import {
   OutboxWriter, randomToken, sha256, TenantDoc, TenantRepository
 } from '../../../libs/common/src';
 import { ChannelProvider, ProviderError, PublishInput, SimulatedProvider } from './providers';
-import { instagramConfig, InstagramOAuth, SIM_ACCOUNTS } from './instagram-oauth';
+import { instagramConfig, instagramGraphBase, InstagramOAuth, SIM_ACCOUNTS } from './instagram-oauth';
 import { InstagramPublisher } from './instagram-publisher';
 
 export interface ChannelAccount extends TenantDoc {
@@ -32,7 +32,7 @@ export class ChannelService implements OnModuleInit {
     this.states = mongo.collection('oauth_states');
     this.workspaces = mongo.collection('workspace_rm');
     this.consents = mongo.collection('sim_consents');
-    this.igPublisher = new InstagramPublisher(mongo);
+    this.igPublisher = new InstagramPublisher(mongo, instagramGraphBase(instagramConfig()));
     this.provider = new SimulatedProvider(mongo);
     consumer.on<WorkspaceCreatedPayload>('workspace.created', async (p, _e, session) => {
       await this.workspaces.updateOne({ _id: p.workspaceId }, { $set: { industry: p.industry } }, { upsert: true, session });

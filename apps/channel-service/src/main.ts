@@ -11,7 +11,7 @@ const WS = /^ws_[a-f0-9]{24}$/;
 
 class CompleteDto {
   @ApiProperty() @IsString() @MinLength(20) @MaxLength(100) state: string;
-  @ApiProperty({ example: 'sim_demo1234' }) @IsString() @MaxLength(200) code: string;
+  @ApiProperty({ example: 'sim_demo1234' }) @IsString() @MaxLength(2000) code: string; // real network codes (Meta) are several hundred characters
 }
 class ConsentDto {
   @IsString() @MinLength(20) @MaxLength(100) state: string;

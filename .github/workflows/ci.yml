@@ -6,12 +6,6 @@ permissions: { contents: read }
 jobs:
   test:
     runs-on: ubuntu-latest
-    services:
-      mongo:
-        image: mongo:7.0
-        ports: ["27017:27017"]
-        options: >-
-          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'" --health-interval 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -19,10 +13,21 @@ jobs:
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run lint
-      - name: Enable replica set (needed for transactions)
+      # Transactions need a replica set. A GitHub service container cannot take command arguments (--replSet),
+      # so MongoDB is started here instead.
+      - name: Start MongoDB as a replica set
         run: |
-          docker exec ${{ job.services.mongo.id }} sh -c "mongosh --quiet --eval \"rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]})\"" || true
-          sleep 5
+          docker run -d --name mongo -p 27017:27017 mongo:7.0 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do
+            docker exec mongo mongosh --quiet --eval "db.runCommand({ping:1}).ok" >/dev/null 2>&1 && break
+            sleep 2
+          done
+          docker exec mongo mongosh --quiet --eval "rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]})"
+          for i in $(seq 1 30); do
+            docker exec mongo mongosh --quiet --eval "db.hello().isWritablePrimary" 2>/dev/null | grep -q true && exit 0
+            sleep 2
+          done
+          echo "MongoDB did not become primary" >&2; exit 1
       - run: npm run keys
       - run: npm test
         env: { MONGO_URI: "mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true" }

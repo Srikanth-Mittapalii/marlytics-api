@@ -17,7 +17,7 @@ app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
 const ROUTES: [string, keyof typeof cfg.serviceUrls][] = [
-  ['/api/auth', 'identity'], ['/api/me', 'identity'], ['/api/workspaces', 'identity'], ['/api/workspace', 'identity'], ['/api/.well-known', 'identity'],
+  ['/api/auth', 'identity'], ['/api/me', 'identity'], ['/api/workspaces', 'identity'], ['/api/workspace', 'identity'], ['/api/platform', 'identity'], ['/api/.well-known', 'identity'],
   ['/api/channels', 'channels'],
   ['/api/media', 'content'], ['/api/posts', 'content'], ['/api/approvals', 'content'], ['/api/calendar', 'content'],
   ['/api/publishing', 'publishing'],

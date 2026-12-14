@@ -7,3 +7,5 @@ coverage/
 keys/
 *.log
 .data/
+marlytics-data.json
+local-ui/

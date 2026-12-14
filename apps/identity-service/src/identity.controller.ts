@@ -3,9 +3,11 @@ import { ApiBearerAuth, ApiSecurity, ApiTags } from '@nestjs/swagger';
 import { createPublicKey } from 'node:crypto';
 import { Inject } from '@nestjs/common';
 import { Role } from '../../../libs/contracts/src';
-import { AppConfig, AuthUser, CONFIG, CurrentRole, CurrentUser, Public, RequirePermission, WorkspaceId, WorkspaceScoped } from '../../../libs/common/src';
+import { AppConfig, AuthUser, CONFIG, CurrentRole, CurrentUser, Public, RequirePermission, RequirePlatformRole, WorkspaceId, WorkspaceScoped } from '../../../libs/common/src';
 import { ChangeRoleDto, CreateWorkspaceDto, InviteMemberDto, LoginDto, ProfileDto, RefreshDto, RegisterDto, UpdateWorkspaceDto } from './dto';
 import { IdentityService } from './identity.service';
+import { CreateAdminDto, CreateOrgDto, OnboardWorkspaceDto, SetDisabledDto } from './platform.dto';
+import { PlatformService } from './platform.service';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -43,6 +45,47 @@ export class MeController {
     const jwk = createPublicKey(this.cfg.jwtPublicKey).export({ format: 'jwk' });
     return { keys: [{ ...jwk, kid: 'k1', use: 'sig', alg: 'RS256' }] };
   }
+}
+
+/** Platform administration. 404 for everyone who is not a super admin / admin; see RequirePlatformRole. */
+@ApiTags('platform')
+@ApiBearerAuth()
+@Controller('platform')
+export class PlatformController {
+  constructor(private readonly svc: PlatformService) {}
+
+  @RequirePlatformRole('superadmin', 'admin') @Get('overview')
+  overview(@CurrentUser() u: AuthUser) { return this.svc.overview(u.id); }
+
+  @RequirePlatformRole('superadmin') @Get('admins')
+  admins(@CurrentUser() u: AuthUser) { return this.svc.listAdmins(u.id); }
+
+  @RequirePlatformRole('superadmin') @Post('admins')
+  createAdmin(@CurrentUser() u: AuthUser, @Body() dto: CreateAdminDto) { return this.svc.createAdmin(u.id, dto); }
+
+  @RequirePlatformRole('superadmin') @Patch('admins/:id') @HttpCode(200)
+  setAdmin(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() dto: SetDisabledDto) { return this.svc.setAdminDisabled(u.id, id, dto.disabled); }
+
+  @RequirePlatformRole('superadmin') @Get('users')
+  users(@CurrentUser() u: AuthUser) { return this.svc.listUsers(u.id); }
+
+  @RequirePlatformRole('superadmin', 'admin') @Get('organizations')
+  orgs(@CurrentUser() u: AuthUser) { return this.svc.listOrgs(u.id); }
+
+  @RequirePlatformRole('superadmin', 'admin') @Post('organizations')
+  createOrg(@CurrentUser() u: AuthUser, @Body() dto: CreateOrgDto) { return this.svc.createOrg(u.id, dto); }
+
+  @RequirePlatformRole('superadmin', 'admin') @Get('organizations/:id')
+  org(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.svc.getOrg(u.id, id); }
+
+  @RequirePlatformRole('superadmin', 'admin') @Post('organizations/:id/workspaces')
+  onboard(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() dto: OnboardWorkspaceDto) { return this.svc.onboardWorkspace(u.id, id, dto); }
+
+  @RequirePlatformRole('superadmin', 'admin') @Get('workspaces')
+  workspaces(@CurrentUser() u: AuthUser) { return this.svc.listWorkspaces(u.id); }
+
+  @RequirePlatformRole('superadmin', 'admin') @Get('audit')
+  audit(@CurrentUser() u: AuthUser) { return this.svc.listAudit(u.id); }
 }
 
 @ApiTags('workspace')

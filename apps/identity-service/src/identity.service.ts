@@ -1,20 +1,26 @@
 import { Inject, Injectable, OnModuleInit } from '@nestjs/common';
 import { ClientSession, Collection } from 'mongodb';
-import { AuditPayload, ProfileUpdatedPayload, Role, WorkspaceCreatedPayload } from '../../../libs/contracts/src';
+import { AuditPayload, PlatformRole, ProfileUpdatedPayload, Role, WorkspaceCreatedPayload } from '../../../libs/contracts/src';
 import {
   AppConfig, AppError, BadRequest, CONFIG, Conflict, currentContext, DUMMY_PASSWORD_HASH, EventConsumer, Forbidden, hashPassword, JwtTokens,
   MONGO, MongoService, newId, NotFound, OutboxWriter, randomToken, sha256, TenantDoc, TenantRepository, Unauthorized, verifyPassword
 } from '../../../libs/common/src';
 import { ChangeRoleDto, CreateWorkspaceDto, InviteMemberDto, ProfileDto, RegisterDto, UpdateWorkspaceDto } from './dto';
 
-interface User { _id: string; email: string; name: string; passwordHash: string; failedLogins: number; lockedUntil: Date | null; createdAt: Date; lastLoginAt?: Date }
-interface Membership { _id: string; workspaceId: string; userId: string; role: Role; createdAt: Date }
+export interface User {
+  _id: string; email: string; name: string; passwordHash: string; failedLogins: number; lockedUntil: Date | null; createdAt: Date; lastLoginAt?: Date;
+  /** Set only by the platform (never by self-registration). */
+  platformRole?: PlatformRole; disabled?: boolean; createdBy?: string;
+}
+export interface Membership { _id: string; workspaceId: string; userId: string; role: Role; createdAt: Date }
 interface Invitation { _id: string; workspaceId: string; emailHash: string; role: Role; createdAt: Date; invitedBy: string }
 interface RefreshToken { _id: string; userId: string; familyId: string; expiresAt: Date; usedAt: Date | null; revokedAt: Date | null; createdAt: Date; replacedBy?: string; revokedReason?: 'superseded' | 'reuse' | 'logout' }
 interface AuditEntry { _id: string; workspaceId: string; at: Date; actorId: string; actorName?: string; action: string; target: string; detail?: string; source: string }
 export interface Workspace extends TenantDoc {
   name: string; customerType: string; industry: string; country: string; timezone: string; currency: string; languages: string[]; goals: string[];
   approvalRequired: boolean; autoApproveLowRisk: boolean; dataResidency: string; ownerId: string; extraIntents: WorkspaceCreatedPayload['extraIntents'];
+  /** Organization this workspace was onboarded under by a platform admin (absent for self-created workspaces). */
+  orgId?: string;
 }
 interface Profile extends TenantDoc { fields: Record<string, string>; confirmed: Record<string, boolean> }
 
@@ -102,6 +108,7 @@ export class IdentityService implements OnModuleInit {
       }
       throw new AppError(401, 'invalid_credentials', 'Email or password is incorrect.');
     }
+    if (user.disabled) throw new AppError(403, 'account_disabled', 'This account has been disabled. Contact your platform administrator.');
     await this.users.updateOne({ _id: user._id }, { $set: { failedLogins: 0, lockedUntil: null, lastLoginAt: new Date() } });
     return this.issueSession(user);
   }
@@ -134,7 +141,7 @@ export class IdentityService implements OnModuleInit {
       throw Unauthorized();
     }
     const user = await this.users.findOne({ _id: claimed.userId });
-    if (!user) throw Unauthorized();
+    if (!user || user.disabled) throw Unauthorized();
     return this.issueSession(user, claimed.familyId, claimed._id);
   }
 
@@ -149,7 +156,7 @@ export class IdentityService implements OnModuleInit {
     const hash = sha256(refreshToken);
     await this.refresh.insertOne({ _id: hash, userId: user._id, familyId, expiresAt: new Date(Date.now() + this.cfg.refreshTtlSec * 1000), usedAt: null, revokedAt: null, createdAt: new Date() });
     if (parentId) await this.refresh.updateOne({ _id: parentId }, { $set: { replacedBy: hash } });
-    return { accessToken: this.tokens.signAccess({ id: user._id, name: user.name }, ws), refreshToken, expiresIn: this.cfg.accessTtlSec, user: this.publicUser(user) };
+    return { accessToken: this.tokens.signAccess({ id: user._id, name: user.name }, ws, user.platformRole), refreshToken, expiresIn: this.cfg.accessTtlSec, user: this.publicUser(user) };
   }
 
   private async claimsFor(userId: string): Promise<Record<string, Role>> {
@@ -157,7 +164,7 @@ export class IdentityService implements OnModuleInit {
     return Object.fromEntries(ms.map((m) => [m.workspaceId, m.role]));
   }
 
-  private publicUser(u: User) { return { id: u._id, name: u.name, email: u.email }; }
+  private publicUser(u: User) { return { id: u._id, name: u.name, email: u.email, ...(u.platformRole ? { platformRole: u.platformRole } : {}) }; }
 
   async me(userId: string) {
     const user = await this.users.findOne({ _id: userId });
@@ -176,24 +183,27 @@ export class IdentityService implements OnModuleInit {
     const user = await this.users.findOne({ _id: userId });
     if (!user) throw Unauthorized();
     if ((await this.members.countDocuments({ userId, role: 'Owner' })) >= 20) throw BadRequest('workspace_limit', 'You can own up to 20 workspaces.');
-    const id = newId('ws');
-    const ws = await this.mongo.withTransaction(async (session) => {
-      const doc = await this.workspaces.insert(id, {
-        _id: id, name: dto.name.trim(), customerType: dto.customerType, industry: dto.industry, country: dto.country, timezone: dto.timezone,
-        currency: dto.currency, languages: dto.languages, goals: dto.goals, approvalRequired: dto.approvalRequired, autoApproveLowRisk: false,
-        dataResidency: dto.dataResidency || 'US', ownerId: userId, extraIntents: dto.extraIntents || []
-      } as any, session);
-      await this.members.insertOne({ _id: newId('mem'), workspaceId: id, userId, role: 'Owner', createdAt: new Date() }, { session });
-      const payload: WorkspaceCreatedPayload = {
-        workspaceId: id, name: doc.name, industry: doc.industry, customerType: doc.customerType, timezone: doc.timezone, currency: doc.currency,
-        languages: doc.languages, approvalRequired: doc.approvalRequired, extraIntents: doc.extraIntents
-      };
-      await this.outbox.add(session, 'workspace.created', id, payload);
-      await this.writeAudit(session, id, 'workspace.created', doc.name, `${doc.industry} · ${doc.customerType}`, user);
-      return doc;
-    });
+    const ws = await this.mongo.withTransaction((session) => this.provisionWorkspace(user, dto, session));
     // Membership changed, so hand back a fresh access token that includes the new workspace.
-    return { workspace: ws, accessToken: this.tokens.signAccess({ id: user._id, name: user.name }, await this.claimsFor(userId)) };
+    return { workspace: ws, accessToken: this.tokens.signAccess({ id: user._id, name: user.name }, await this.claimsFor(userId), user.platformRole) };
+  }
+
+  /** Creates a workspace owned by `owner` inside the caller's transaction and announces it to the other services. Used by self-service onboarding and by platform admins. */
+  async provisionWorkspace(owner: User, dto: CreateWorkspaceDto, session: ClientSession, orgId?: string): Promise<Workspace> {
+    const id = newId('ws');
+    const doc = await this.workspaces.insert(id, {
+      _id: id, name: dto.name.trim(), customerType: dto.customerType, industry: dto.industry, country: dto.country, timezone: dto.timezone,
+      currency: dto.currency, languages: dto.languages, goals: dto.goals, approvalRequired: dto.approvalRequired, autoApproveLowRisk: false,
+      dataResidency: dto.dataResidency || 'US', ownerId: owner._id, extraIntents: dto.extraIntents || [], ...(orgId ? { orgId } : {})
+    } as any, session);
+    await this.members.insertOne({ _id: newId('mem'), workspaceId: id, userId: owner._id, role: 'Owner', createdAt: new Date() }, { session });
+    const payload: WorkspaceCreatedPayload = {
+      workspaceId: id, name: doc.name, industry: doc.industry, customerType: doc.customerType, timezone: doc.timezone, currency: doc.currency,
+      languages: doc.languages, approvalRequired: doc.approvalRequired, extraIntents: doc.extraIntents
+    };
+    await this.outbox.add(session, 'workspace.created', id, payload);
+    await this.writeAudit(session, id, 'workspace.created', doc.name, `${doc.industry} · ${doc.customerType}${orgId ? ' · onboarded by platform' : ''}`, owner);
+    return doc;
   }
 
   getWorkspace(wsId: string) { return this.workspaces.get(wsId, wsId); }
@@ -296,7 +306,7 @@ export class IdentityService implements OnModuleInit {
     return this.audit.find({ workspaceId: wsId }, { projection: { workspaceId: 0 } }).sort({ at: -1 }).limit(Math.min(limit, 500)).toArray();
   }
 
-  private async writeAudit(session: ClientSession, wsId: string, action: string, target: string, detail?: string, actor?: User) {
+  async writeAudit(session: ClientSession, wsId: string, action: string, target: string, detail?: string, actor?: User) {
     const c = currentContext();
     await this.audit.insertOne({ _id: newId('aud'), workspaceId: wsId, at: new Date(), actorId: actor?._id || c?.userId || 'system', actorName: actor?.name || c?.userName, action, target, detail, source: 'identity' }, { session });
   }

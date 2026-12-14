@@ -3,23 +3,23 @@ import { Reflector } from '@nestjs/core';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'node:crypto';
 import type { Request } from 'express';
-import { can, Permission, Role, ROLES } from '../../contracts/src';
+import { can, Permission, PlatformRole, Role, ROLES } from '../../contracts/src';
 import { AppConfig, CONFIG } from './config';
 import { currentContext } from './context';
 import { AppError, Forbidden, Unauthorized } from './errors';
 import { safeEqual } from './crypto';
 
 /** Access token claims. `ws` maps workspace id -> role; tokens are short-lived, so a role change applies on the next refresh. */
-export interface AccessClaims { sub: string; name: string; ws: Record<string, Role>; jti: string }
-export interface AuthUser { id: string; name: string; workspaces: Record<string, Role> }
+export interface AccessClaims { sub: string; name: string; ws: Record<string, Role>; jti: string; pr?: PlatformRole }
+export interface AuthUser { id: string; name: string; workspaces: Record<string, Role>; platformRole?: PlatformRole }
 
 @Injectable()
 export class JwtTokens {
   constructor(@Inject(CONFIG) private readonly cfg: AppConfig) {}
 
-  signAccess(user: { id: string; name: string }, ws: Record<string, Role>): string {
+  signAccess(user: { id: string; name: string }, ws: Record<string, Role>, platformRole?: PlatformRole): string {
     if (!this.cfg.jwtPrivateKey) throw new Error('This service is not allowed to sign tokens.');
-    return jwt.sign({ name: user.name, ws }, this.cfg.jwtPrivateKey, {
+    return jwt.sign({ name: user.name, ws, ...(platformRole ? { pr: platformRole } : {}) }, this.cfg.jwtPrivateKey, {
       algorithm: 'RS256', subject: user.id, issuer: this.cfg.jwtIssuer, audience: this.cfg.jwtAudience,
       expiresIn: this.cfg.accessTtlSec, jwtid: randomUUID(), keyid: 'k1'
     });
@@ -39,6 +39,13 @@ export const IS_PUBLIC = 'mx:public';
 export const IS_INTERNAL = 'mx:internal';
 export const REQUIRED_PERMISSION = 'mx:permission';
 export const NEEDS_WORKSPACE = 'mx:workspace';
+export const REQUIRED_PLATFORM = 'mx:platform';
+
+/**
+ * Platform-only route (super admin / admin). Anyone else, including every workspace Owner, gets a plain 404 so the
+ * route does not even reveal that it exists. Services must still re-read the role from the database before acting.
+ */
+export const RequirePlatformRole = (...roles: PlatformRole[]) => SetMetadata(REQUIRED_PLATFORM, roles);
 
 /** No sign-in needed (login, register, health). */
 export const Public = () => SetMetadata(IS_PUBLIC, true);
@@ -74,6 +81,13 @@ export class AuthGuard implements CanActivate {
     req.user = { id: claims.sub, name: claims.name, workspaces: claims.ws || {} };
     const c = currentContext();
     if (c) { c.userId = claims.sub; c.userName = claims.name; }
+
+    const platform = this.reflector.getAllAndOverride<PlatformRole[]>(REQUIRED_PLATFORM, targets);
+    if (platform) {
+      if (!claims.pr || !platform.includes(claims.pr)) throw new AppError(404, 'not_found', 'Not found.');
+      req.user.platformRole = claims.pr;
+      return true;
+    }
 
     const perm = this.reflector.getAllAndOverride<Permission>(REQUIRED_PERMISSION, targets);
     const needsWs = perm || this.reflector.getAllAndOverride<boolean>(NEEDS_WORKSPACE, targets);

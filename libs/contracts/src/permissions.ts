@@ -2,6 +2,11 @@
 export const ROLES = ['Owner', 'Admin', 'Editor', 'Approver', 'Viewer'] as const;
 export type Role = (typeof ROLES)[number];
 
+/** Platform roles sit above workspaces: a super admin runs the platform and creates admins; an admin onboards organizations and workspaces. */
+export const PLATFORM_ROLES = ['superadmin', 'admin'] as const;
+export type PlatformRole = (typeof PLATFORM_ROLES)[number];
+export const ORG_TYPES = ['agency', 'company', 'individual', 'other'] as const;
+
 export const PERMISSIONS = {
   'content.write': ['Owner', 'Admin', 'Editor'],
   'content.publishWithoutApproval': ['Owner', 'Admin'],

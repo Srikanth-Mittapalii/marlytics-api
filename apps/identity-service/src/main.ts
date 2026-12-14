@@ -1,15 +1,16 @@
 import 'reflect-metadata';
 import { Module } from '@nestjs/common';
 import { bootstrapService, CommonModule, loadConfig } from '../../../libs/common/src';
-import { AuthController, MeController, WorkspaceController } from './identity.controller';
+import { AuthController, MeController, PlatformController, WorkspaceController } from './identity.controller';
 import { IdentityService } from './identity.service';
+import { PlatformService } from './platform.service';
 
 const cfg = loadConfig('identity', { signsTokens: true });
 
 @Module({
   imports: [CommonModule.forRoot(cfg, 'identity')],
-  controllers: [AuthController, MeController, WorkspaceController],
-  providers: [IdentityService]
+  controllers: [AuthController, MeController, WorkspaceController, PlatformController],
+  providers: [IdentityService, PlatformService]
 })
 class IdentityModule {}
 
